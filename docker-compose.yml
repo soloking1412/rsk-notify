@@ -1,0 +1,86 @@
+version: "3.9"
+
+# rsk-notify Docker Compose
+# Usage:
+#   1. Copy .env.example to .env and set REGISTRY_ADDRESS after deployment
+#   2. docker compose up hardhat-node
+#   3. docker compose run --rm deploy
+#   4. Set REGISTRY_ADDRESS in .env to the deployed address
+#   5. docker compose up watcher
+
+services:
+  hardhat-node:
+    image: node:20-alpine
+    working_dir: /app
+    volumes:
+      - .:/app
+      - node_modules:/app/node_modules
+    command: >
+      sh -c "
+        if [ ! -d node_modules ]; then npm install; fi &&
+        npx hardhat node --hostname 0.0.0.0
+      "
+    ports:
+      - "8545:8545"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O- http://localhost:8545 || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
+    networks:
+      - rsk-notify
+
+  deploy:
+    image: node:20-alpine
+    working_dir: /app
+    volumes:
+      - .:/app
+      - node_modules:/app/node_modules
+    environment:
+      # Hardhat default account #0 private key — safe for local use only
+      DEPLOYER_PRIVATE_KEY: ${DEPLOYER_PRIVATE_KEY:-0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80}
+    command: >
+      sh -c "
+        if [ ! -d node_modules ]; then npm install; fi &&
+        npx hardhat run scripts/deploy.ts --network localhost
+      "
+    depends_on:
+      hardhat-node:
+        condition: service_healthy
+    networks:
+      - rsk-notify
+
+  watcher:
+    image: node:20-alpine
+    working_dir: /app
+    volumes:
+      - .:/app
+      - node_modules:/app/node_modules
+    env_file:
+      - .env
+    environment:
+      RSK_RPC_URL: "http://hardhat-node:8545"
+      CHALLENGE_PERIOD_SECONDS: "${CHALLENGE_PERIOD_SECONDS:-60}"
+      POLLING_INTERVAL_MS: "${POLLING_INTERVAL_MS:-5000}"
+      SUBSCRIPTIONS_CONFIG_PATH: "/app/config/subscriptions.yaml"
+      # Hardhat default account #1 private key — executor for local dev
+      EXECUTOR_PRIVATE_KEY: "${EXECUTOR_PRIVATE_KEY:-0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d}"
+    command: >
+      sh -c "
+        if [ ! -d node_modules ]; then npm install; fi &&
+        npx ts-node watcher/src/index.ts
+      "
+    depends_on:
+      hardhat-node:
+        condition: service_healthy
+    networks:
+      - rsk-notify
+    restart: unless-stopped
+
+volumes:
+  node_modules:
+
+networks:
+  rsk-notify:
+    driver: bridge

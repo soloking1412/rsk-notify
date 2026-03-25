@@ -1,0 +1,11 @@
+{
+  "address": "0x6d88346Ca1a6BA3294462ab345AB1f54A01cD4ad",
+  "network": "rskTestnet",
+  "chainId": 31,
+  "blockNumber": 7479576,
+  "deployedAt": "2026-03-23T18:52:14.052Z",
+  "constructorArgs": {
+    "challengePeriod": 3600,
+    "owner": "0xa671454fE608B2315279cC8db5C2d467DEF52194"
+  }
+}

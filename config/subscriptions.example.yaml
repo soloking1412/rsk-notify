@@ -1,0 +1,28 @@
+# rsk-notify subscription configuration
+# Copy this file to config/subscriptions.yaml and fill in real values.
+#
+# Each entry defines one event to monitor:
+#   id              - human-readable label (used in logs)
+#   targetContract  - contract address to monitor on RSK
+#   eventSignature  - Solidity event signature string (exact format matters for keccak256)
+#   subscriptionId  - on-chain ID returned by createSubscription()
+#
+# After calling createSubscription() in scripts/deploy.ts or via interact.ts,
+# copy the returned subscription ID here so the executor knows which on-chain
+# record to trigger.
+
+subscriptions:
+  - id: "wrbtc-transfer"
+    targetContract: "0x542FDA317318eBf1d3DEAf76E0B632741A7e677d"  # WRBTC on RSK mainnet
+    eventSignature: "Transfer(address,address,uint256)"
+    subscriptionId: 1
+
+  - id: "governance-proposal-created"
+    targetContract: "0x0000000000000000000000000000000000000000"  # Replace with DAO address
+    eventSignature: "ProposalCreated(uint256,address,address[],uint256[],string[],bytes[],uint256,uint256,string)"
+    subscriptionId: 2
+
+  - id: "flyover-peg-in"
+    targetContract: "0x0000000000000000000000000000000000000000"  # Replace with Flyover bridge
+    eventSignature: "PegIn(address,uint256)"
+    subscriptionId: 3

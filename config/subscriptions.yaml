@@ -1,0 +1,18 @@
+# rsk-notify active subscriptions — RSK Testnet (chainId: 31)
+# Registry: 0x6d88346Ca1a6BA3294462ab345AB1f54A01cD4ad
+#
+# subscriptionIds filled by create-subscriptions.ts on 2026-03-25T06:12:39.645Z
+
+subscriptions:
+  - id: wrbtc-transfer
+    targetContract: '0x09B6Ca5E4496238a1F176aEA6bB607db96C2286E'
+    eventSignature: Transfer(address,address,uint256)
+    subscriptionId: 1
+  - id: trif-transfer
+    targetContract: '0x19F64674D8A5B4E652319F5e239eFd3bc969A1fE'
+    eventSignature: Transfer(address,address,uint256)
+    subscriptionId: 2
+  - id: powpeg-peg-in
+    targetContract: '0x0000000000000000000000000000000001000006'
+    eventSignature: lock_BTC(address,uint256,address,int64)
+    subscriptionId: 3
