@@ -1,124 +1,77 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.20;
 
+// NOTE: compile with evmVersion: "london" — RSK does not support PUSH0 (EIP-3855 / Shanghai)
+
 import "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
 import "@openzeppelin/contracts/access/Ownable.sol";
 import "./interfaces/IEventSubscriptionRegistry.sol";
 
-/// @title EventSubscriptionRegistry
-/// @notice On-chain event subscription state machine for Rootstock (RSK).
-///
-/// @dev SECURITY MODEL
-///      - ReentrancyGuard on all functions that transfer ETH
-///      - Checks-Effects-Interactions (CEI): state is fully updated before any
-///        `.call{value: ...}()` is made
-///      - Pull-based settlement: executor initiates settleSubscription; no ETH
-///        moves during triggerSubscription, eliminating push-reentrancy risk
-///      - Custom errors (gas-efficient; no string-based reverts)
-///      - Protocol fee (1%) deducted at creation and stored separately; the
-///        Subscription.reward field always reflects what the executor will receive
-///
-/// @dev RSK COMPATIBILITY
-///      Compiled with evmVersion: "london" (see hardhat.config.ts) to avoid
-///      the PUSH0 opcode which is not supported by RSK's VM.
-///
-/// @dev OPTIMISTIC TRIGGER MODEL
-///      triggerSubscription accepts opaque bytes as triggerProof (off-chain
-///      evidence). The contract does not verify proofs on-chain. Economic
-///      security comes from the challenge period: a subscriber who sees a
-///      false trigger has `challengePeriod` seconds to call disputeTrigger and
-///      reclaim their RBTC.
 contract EventSubscriptionRegistry is
     IEventSubscriptionRegistry,
     ReentrancyGuard,
     Ownable
 {
-    // =========================================================
-    // Constants
-    // =========================================================
-
-    uint256 public constant FEE_BPS = 100;          // 1% protocol fee
-    uint256 public constant BPS_DENOMINATOR = 10_000;
-    uint256 public constant MIN_REWARD = 1_000 wei; // dust protection
-
-    // =========================================================
-    // State
-    // =========================================================
+    uint256 public constant FEE_BPS            = 100;
+    uint256 public constant EXECUTOR_STAKE_BPS = 500;
+    uint256 public constant BPS_DENOMINATOR    = 10_000;
+    uint256 public constant MIN_REWARD         = 10_000 wei;
+    uint256 public constant MIN_STAKE          = 100 wei;
+    uint256 public constant MIN_CHALLENGE      = 5 minutes;
+    uint256 public constant MAX_CHALLENGE      = 30 days;
 
     uint256 public challengePeriod;
     uint256 public accumulatedFees;
+    uint256 public totalLocked;
+    uint256 public totalClaimable;
 
-    // IDs start at 1; 0 is treated as "not found" by callers
     uint256 private _nextId;
 
     mapping(uint256 => Subscription) private _subscriptions;
-    mapping(address => uint256[]) private _subscriberSubscriptions;
+    mapping(address => uint256[])    private _subscriberSubscriptions;
+    mapping(address => uint256) public claimableBalance;
 
-    // =========================================================
-    // Custom Errors
-    // =========================================================
-
-    error InvalidTargetContract();
-    error InvalidExpiry();
-    error InsufficientReward();
-    error WrongStatus(uint256 id, Status current, Status required);
-    error NotSubscriber(uint256 id);
-    error ChallengePeriodNotElapsed(uint256 id, uint256 settleableAt);
-    error ChallengePeriodElapsed(uint256 id);
-    error NotExpired(uint256 id, uint256 expiry);
-    error AlreadyExpired(uint256 id);
-    error NoFeesToWithdraw();
-    error TransferFailed();
-    error InvalidChallengePeriod();
-
-    // =========================================================
-    // Constructor
-    // =========================================================
-
-    /// @param initialChallengePeriod Challenge period in seconds (e.g. 3600 = 1 hour)
-    /// @param initialOwner Owner address for admin functions and fee withdrawal
     constructor(uint256 initialChallengePeriod, address initialOwner)
         Ownable(initialOwner)
     {
-        if (initialChallengePeriod == 0) revert InvalidChallengePeriod();
+        _validateChallengePeriod(initialChallengePeriod);
         challengePeriod = initialChallengePeriod;
         _nextId = 1;
     }
 
-    // =========================================================
-    // External State-Changing Functions
-    // =========================================================
+    receive() external payable {}
 
-    /// @inheritdoc IEventSubscriptionRegistry
     function createSubscription(
         address targetContract,
         bytes32 eventSignatureHash,
         bytes32 conditionHash,
-        uint256 expiry
+        uint256 expiry,
+        address allowedExecutor
     ) external payable nonReentrant returns (uint256 id) {
-        // --- Checks ---
         if (targetContract == address(0)) revert InvalidTargetContract();
+        if (targetContract.code.length == 0) revert TargetNotContract();
         if (expiry <= block.timestamp) revert InvalidExpiry();
-        if (msg.value < MIN_REWARD) revert InsufficientReward();
 
-        // --- Calculate fee and net reward ---
         uint256 fee = (msg.value * FEE_BPS) / BPS_DENOMINATOR;
-        uint256 netReward = msg.value - fee;
+        if (fee == 0 && msg.value > 0) fee = 1;
 
-        // --- Effects ---
+        uint256 netReward = msg.value - fee;
+        if (netReward < MIN_REWARD) revert InsufficientReward();
+
         id = _nextId++;
         accumulatedFees += fee;
+        totalLocked     += netReward;
 
         Subscription storage sub = _subscriptions[id];
-        sub.id = id;
-        sub.subscriber = msg.sender;
-        sub.targetContract = targetContract;
+        sub.id                 = id;
+        sub.subscriber         = msg.sender;
+        sub.targetContract     = targetContract;
         sub.eventSignatureHash = eventSignatureHash;
-        sub.conditionHash = conditionHash;
-        sub.reward = netReward;
-        sub.expiry = expiry;
-        sub.status = Status.Active;
-        // sub.executor and sub.triggeredAt remain zero (default values)
+        sub.conditionHash      = conditionHash;
+        sub.reward             = netReward;
+        sub.expiry             = expiry;
+        sub.status             = Status.Active;
+        sub.allowedExecutor    = allowedExecutor;
 
         _subscriberSubscriptions[msg.sender].push(id);
 
@@ -128,180 +81,202 @@ contract EventSubscriptionRegistry is
             targetContract,
             eventSignatureHash,
             netReward,
-            expiry
+            expiry,
+            allowedExecutor
         );
     }
 
-    /// @inheritdoc IEventSubscriptionRegistry
     function triggerSubscription(
         uint256 id,
         bytes calldata triggerProof
-    ) external nonReentrant {
+    ) external payable nonReentrant {
         Subscription storage sub = _subscriptions[id];
 
-        // --- Checks ---
+        _requireExists(sub, id);
         _requireStatus(sub, Status.Active);
-        // Prevent triggering after expiry — caller should use expireSubscription instead
         if (block.timestamp >= sub.expiry) revert AlreadyExpired(id);
 
-        // --- Effects (CEI: all state changes before any external interaction) ---
-        sub.status = Status.Triggered;
-        sub.executor = msg.sender;
-        sub.triggeredAt = block.timestamp;
+        if (sub.allowedExecutor != address(0) && msg.sender != sub.allowedExecutor) {
+            revert UnauthorizedExecutor(id);
+        }
 
-        // triggerProof is stored only in the event log for off-chain verification
-        emit SubscriptionTriggered(id, msg.sender, triggerProof, block.timestamp);
+        uint256 requiredStake = _calcStake(sub.reward);
+        if (msg.value < requiredStake) revert InsufficientStake(requiredStake, msg.value);
+
+        if (msg.value > requiredStake) {
+            uint256 excess = msg.value - requiredStake;
+            claimableBalance[msg.sender] += excess;
+            totalClaimable               += excess;
+        }
+
+        uint256 snapshot = block.timestamp + challengePeriod;
+
+        sub.status        = Status.Triggered;
+        sub.executor      = msg.sender;
+        sub.executorStake = requiredStake;
+        sub.settleableAt  = snapshot;
+        totalLocked      += requiredStake;
+
+        emit SubscriptionTriggered(id, msg.sender, triggerProof, requiredStake, snapshot);
     }
 
-    /// @inheritdoc IEventSubscriptionRegistry
     function settleSubscription(uint256 id) external nonReentrant {
         Subscription storage sub = _subscriptions[id];
 
-        // --- Checks ---
+        _requireExists(sub, id);
         _requireStatus(sub, Status.Triggered);
-
-        uint256 settleableAt = sub.triggeredAt + challengePeriod;
-        if (block.timestamp < settleableAt) {
-            revert ChallengePeriodNotElapsed(id, settleableAt);
+        if (block.timestamp < sub.settleableAt) {
+            revert ChallengePeriodNotElapsed(id, sub.settleableAt);
         }
 
-        // --- Effects ---
         address executor = sub.executor;
-        uint256 reward = sub.reward;
-        sub.status = Status.Settled;
+        uint256 payout   = sub.reward + sub.executorStake;
 
-        emit SubscriptionSettled(id, executor, reward);
+        sub.status   = Status.Settled;
+        totalLocked -= payout;
 
-        // --- Interaction (after all state changes) ---
-        (bool success, ) = executor.call{value: reward}("");
-        if (!success) revert TransferFailed();
+        claimableBalance[executor] += payout;
+        totalClaimable             += payout;
+
+        emit SubscriptionSettled(id, executor, sub.reward, sub.executorStake);
     }
 
-    /// @inheritdoc IEventSubscriptionRegistry
     function disputeTrigger(uint256 id) external nonReentrant {
         Subscription storage sub = _subscriptions[id];
 
-        // --- Checks ---
+        _requireExists(sub, id);
         if (msg.sender != sub.subscriber) revert NotSubscriber(id);
         _requireStatus(sub, Status.Triggered);
+        if (block.timestamp >= sub.settleableAt) revert ChallengePeriodElapsed(id);
 
-        uint256 settleableAt = sub.triggeredAt + challengePeriod;
-        if (block.timestamp >= settleableAt) {
-            revert ChallengePeriodElapsed(id);
-        }
+        address subscriber   = sub.subscriber;
+        uint256 slashedStake = sub.executorStake;
+        uint256 payout       = sub.reward + slashedStake;
 
-        // --- Effects ---
-        address subscriber = sub.subscriber;
-        uint256 reward = sub.reward;
-        sub.status = Status.Cancelled;
+        sub.status   = Status.Cancelled;
+        totalLocked -= payout;
 
-        emit SubscriptionDisputed(id, subscriber);
+        claimableBalance[subscriber] += payout;
+        totalClaimable               += payout;
+
+        emit SubscriptionDisputed(id, subscriber, slashedStake);
         emit SubscriptionCancelled(id, subscriber);
-
-        // --- Interaction ---
-        (bool success, ) = subscriber.call{value: reward}("");
-        if (!success) revert TransferFailed();
     }
 
-    /// @inheritdoc IEventSubscriptionRegistry
     function cancelSubscription(uint256 id) external nonReentrant {
         Subscription storage sub = _subscriptions[id];
 
-        // --- Checks ---
+        _requireExists(sub, id);
         if (msg.sender != sub.subscriber) revert NotSubscriber(id);
         _requireStatus(sub, Status.Active);
 
-        // --- Effects ---
         address subscriber = sub.subscriber;
-        uint256 reward = sub.reward;
-        sub.status = Status.Cancelled;
+        uint256 refund     = sub.reward;
+
+        sub.status   = Status.Cancelled;
+        totalLocked -= refund;
+
+        claimableBalance[subscriber] += refund;
+        totalClaimable               += refund;
 
         emit SubscriptionCancelled(id, subscriber);
-
-        // --- Interaction ---
-        (bool success, ) = subscriber.call{value: reward}("");
-        if (!success) revert TransferFailed();
     }
 
-    /// @inheritdoc IEventSubscriptionRegistry
     function expireSubscription(uint256 id) external nonReentrant {
         Subscription storage sub = _subscriptions[id];
 
-        // --- Checks ---
+        _requireExists(sub, id);
         _requireStatus(sub, Status.Active);
         if (block.timestamp < sub.expiry) revert NotExpired(id, sub.expiry);
 
-        // --- Effects ---
         address subscriber = sub.subscriber;
-        uint256 reward = sub.reward;
-        sub.status = Status.Expired;
+        uint256 refund     = sub.reward;
+
+        sub.status   = Status.Expired;
+        totalLocked -= refund;
+
+        claimableBalance[subscriber] += refund;
+        totalClaimable               += refund;
 
         emit SubscriptionExpired(id);
-
-        // --- Interaction ---
-        (bool success, ) = subscriber.call{value: reward}("");
-        if (!success) revert TransferFailed();
     }
 
-    // =========================================================
-    // Admin Functions
-    // =========================================================
+    function withdraw() external nonReentrant {
+        uint256 amount = claimableBalance[msg.sender];
+        if (amount == 0) revert NothingToWithdraw();
 
-    /// @inheritdoc IEventSubscriptionRegistry
-    function withdrawFees() external onlyOwner nonReentrant {
-        uint256 amount = accumulatedFees;
-        if (amount == 0) revert NoFeesToWithdraw();
+        claimableBalance[msg.sender] = 0;
+        totalClaimable               -= amount;
 
-        // --- Effects ---
-        accumulatedFees = 0;
+        emit BalanceWithdrawn(msg.sender, amount);
 
-        emit FeesWithdrawn(msg.sender, amount);
-
-        // --- Interaction ---
         (bool success, ) = msg.sender.call{value: amount}("");
         if (!success) revert TransferFailed();
     }
 
-    /// @inheritdoc IEventSubscriptionRegistry
+    function withdrawFees() external onlyOwner nonReentrant {
+        uint256 amount = accumulatedFees;
+        if (amount == 0) revert NoFeesToWithdraw();
+
+        accumulatedFees = 0;
+
+        emit FeesWithdrawn(msg.sender, amount);
+
+        (bool success, ) = msg.sender.call{value: amount}("");
+        if (!success) revert TransferFailed();
+    }
+
     function updateChallengePeriod(uint256 newPeriod) external onlyOwner {
-        if (newPeriod == 0) revert InvalidChallengePeriod();
+        _validateChallengePeriod(newPeriod);
         challengePeriod = newPeriod;
         emit ChallengePeriodUpdated(newPeriod);
     }
 
-    // =========================================================
-    // View Functions
-    // =========================================================
+    function rescueETH() external onlyOwner nonReentrant {
+        uint256 accounted = totalLocked + accumulatedFees + totalClaimable;
+        if (address(this).balance <= accounted) revert NothingToRescue();
+        uint256 excess = address(this).balance - accounted;
 
-    /// @inheritdoc IEventSubscriptionRegistry
-    function getSubscription(uint256 id)
-        external
-        view
-        returns (Subscription memory)
-    {
+        emit ETHRescued(msg.sender, excess);
+
+        (bool success, ) = owner().call{value: excess}("");
+        if (!success) revert TransferFailed();
+    }
+
+    function getSubscription(uint256 id) external view returns (Subscription memory) {
         return _subscriptions[id];
     }
 
-    /// @inheritdoc IEventSubscriptionRegistry
     function getSubscriberSubscriptions(address subscriber)
-        external
-        view
-        returns (uint256[] memory)
+        external view returns (uint256[] memory)
     {
         return _subscriberSubscriptions[subscriber];
     }
 
-    // =========================================================
-    // Internal Helpers
-    // =========================================================
+    function getExecutorStakeRequired(uint256 id) external view returns (uint256) {
+        Subscription storage sub = _subscriptions[id];
+        _requireExists(sub, id);
+        return _calcStake(sub.reward);
+    }
 
-    /// @dev Reverts with WrongStatus if the subscription is not in the expected state
-    function _requireStatus(
-        Subscription storage sub,
-        Status required
-    ) internal view {
+    function _requireExists(Subscription storage sub, uint256 id) internal view {
+        if (sub.subscriber == address(0)) revert SubscriptionNotFound(id);
+    }
+
+    function _requireStatus(Subscription storage sub, Status required) internal view {
         if (sub.status != required) {
             revert WrongStatus(sub.id, sub.status, required);
+        }
+    }
+
+    function _calcStake(uint256 netReward) internal pure returns (uint256) {
+        uint256 stake = (netReward * EXECUTOR_STAKE_BPS) / BPS_DENOMINATOR;
+        return stake < MIN_STAKE ? MIN_STAKE : stake;
+    }
+
+    function _validateChallengePeriod(uint256 period) internal pure {
+        if (period < MIN_CHALLENGE || period > MAX_CHALLENGE) {
+            revert InvalidChallengePeriod();
         }
     }
 }

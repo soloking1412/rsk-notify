@@ -1,47 +1,31 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.20;
 
-/// @title IEventSubscriptionRegistry
-/// @notice Interface for the rsk-notify on-chain event subscription state machine.
-/// @dev Subscribers lock RBTC as a reward incentive. Executors report matching
-///      on-chain events and earn the reward after a challenge period. Subscribers
-///      can dispute a trigger within the challenge period to get a full refund.
 interface IEventSubscriptionRegistry {
-    // =========================================================
-    // Types
-    // =========================================================
 
-    /// @notice Lifecycle states of a subscription
     enum Status {
-        Active,    // Subscription is live, waiting for a trigger
-        Triggered, // An executor has reported the event; challenge period is active
-        Settled,   // Executor reward has been paid; terminal state
-        Disputed,  // Reserved for future arbitration module (currently unused as terminal)
-        Cancelled, // Subscriber cancelled or disputed; subscriber was refunded; terminal
-        Expired    // Subscription passed its expiry; subscriber was refunded; terminal
+        Active,    // live, awaiting trigger
+        Triggered, // executor staked; challenge window running
+        Settled,   // executor reward credited; terminal
+        Disputed,  // unused; reserved slot
+        Cancelled, // subscriber cancelled or won dispute; terminal
+        Expired    // passed expiry untriggered; terminal
     }
 
-    /// @notice Full subscription record
     struct Subscription {
         uint256 id;
         address subscriber;
         address targetContract;
-        /// @dev keccak256 of the event signature string, e.g.
-        ///      keccak256("Transfer(address,address,uint256)")
         bytes32 eventSignatureHash;
-        /// @dev keccak256 of ABI-encoded conditions for off-chain filtering
         bytes32 conditionHash;
-        /// @dev Net reward in wei (after protocol fee deducted at creation)
-        uint256 reward;
+        uint256 reward;        // net (post-fee)
+        uint256 executorStake; // returned on settle, slashed on dispute
         uint256 expiry;
-        Status status;
+        uint256 settleableAt;  // snapshot: block.timestamp + challengePeriod at trigger time
+        Status  status;
         address executor;
-        uint256 triggeredAt;
+        address allowedExecutor; // address(0) = open
     }
-
-    // =========================================================
-    // Events
-    // =========================================================
 
     event SubscriptionCreated(
         uint256 indexed id,
@@ -49,94 +33,91 @@ interface IEventSubscriptionRegistry {
         address indexed targetContract,
         bytes32 eventSignatureHash,
         uint256 reward,
-        uint256 expiry
+        uint256 expiry,
+        address allowedExecutor
     );
 
     event SubscriptionTriggered(
         uint256 indexed id,
         address indexed executor,
-        bytes triggerProof,
-        uint256 timestamp
+        bytes   triggerProof,
+        uint256 stake,
+        uint256 settleableAt
     );
 
     event SubscriptionSettled(
         uint256 indexed id,
         address indexed executor,
-        uint256 reward
+        uint256 reward,
+        uint256 executorStake
     );
 
-    /// @notice Emitted when a subscriber disputes a trigger within the challenge period
-    event SubscriptionDisputed(uint256 indexed id, address indexed subscriber);
+    event SubscriptionDisputed(
+        uint256 indexed id,
+        address indexed subscriber,
+        uint256 slashedStake
+    );
 
     event SubscriptionCancelled(uint256 indexed id, address indexed subscriber);
-
     event SubscriptionExpired(uint256 indexed id);
-
     event ChallengePeriodUpdated(uint256 newPeriod);
-
     event FeesWithdrawn(address indexed owner, uint256 amount);
+    event BalanceWithdrawn(address indexed recipient, uint256 amount);
+    event ETHRescued(address indexed owner, uint256 amount);
 
-    // =========================================================
-    // State-Changing Functions
-    // =========================================================
+    error InvalidTargetContract();
+    error TargetNotContract();
+    error InvalidExpiry();
+    error InsufficientReward();
+    error InsufficientStake(uint256 required, uint256 provided);
+    error WrongStatus(uint256 id, Status current, Status required);
+    error SubscriptionNotFound(uint256 id);
+    error NotSubscriber(uint256 id);
+    error UnauthorizedExecutor(uint256 id);
+    error ChallengePeriodNotElapsed(uint256 id, uint256 settleableAt);
+    error ChallengePeriodElapsed(uint256 id);
+    error NotExpired(uint256 id, uint256 expiry);
+    error AlreadyExpired(uint256 id);
+    error NoFeesToWithdraw();
+    error NothingToWithdraw();
+    error NothingToRescue();
+    error TransferFailed();
+    error InvalidChallengePeriod();
 
-    /// @notice Create a new subscription and lock RBTC as executor reward
-    /// @param targetContract The contract whose events to monitor
-    /// @param eventSignatureHash keccak256 of the event signature string
-    /// @param conditionHash keccak256 of ABI-encoded off-chain filter conditions
-    /// @param expiry Unix timestamp after which the subscription auto-expires
-    /// @return id The assigned on-chain subscription ID
+    /// @param allowedExecutor Only this address may trigger (address(0) = open)
+    /// @return id The assigned subscription ID
     function createSubscription(
         address targetContract,
         bytes32 eventSignatureHash,
         bytes32 conditionHash,
-        uint256 expiry
+        uint256 expiry,
+        address allowedExecutor
     ) external payable returns (uint256 id);
 
-    /// @notice Executor reports that the subscribed event has occurred
-    /// @param id Subscription ID
-    /// @param triggerProof Opaque bytes (ABI-encoded txHash + blockNumber) stored
-    ///        in the event for off-chain verification during the challenge period
-    function triggerSubscription(uint256 id, bytes calldata triggerProof) external;
+    /// @notice msg.value must be >= getExecutorStakeRequired(id)
+    function triggerSubscription(uint256 id, bytes calldata triggerProof) external payable;
 
-    /// @notice Executor collects the reward after the challenge period has elapsed
-    /// @param id Subscription ID (must be in Triggered status)
     function settleSubscription(uint256 id) external;
-
-    /// @notice Subscriber disputes a trigger within the challenge period
-    /// @dev Cancels the subscription and refunds the subscriber's reward
-    /// @param id Subscription ID (must be in Triggered status, within challenge period)
     function disputeTrigger(uint256 id) external;
-
-    /// @notice Subscriber voluntarily cancels an active subscription and gets a refund
-    /// @param id Subscription ID (must be in Active status)
     function cancelSubscription(uint256 id) external;
-
-    /// @notice Anyone can expire a subscription that has passed its expiry timestamp
-    /// @dev Refunds the reward to the subscriber
-    /// @param id Subscription ID (must be in Active status, past expiry)
     function expireSubscription(uint256 id) external;
 
-    // =========================================================
-    // Admin Functions
-    // =========================================================
+    /// @notice Pull claimable RBTC (rewards, refunds, slashed stakes)
+    function withdraw() external;
 
-    /// @notice Owner withdraws accumulated protocol fees
     function withdrawFees() external;
-
-    /// @notice Owner updates the challenge period
-    /// @param newPeriod New challenge period in seconds (must be > 0)
     function updateChallengePeriod(uint256 newPeriod) external;
-
-    // =========================================================
-    // View Functions
-    // =========================================================
+    function rescueETH() external;
 
     function getSubscription(uint256 id) external view returns (Subscription memory);
-
     function getSubscriberSubscriptions(address subscriber) external view returns (uint256[] memory);
 
-    function challengePeriod() external view returns (uint256);
+    /// @notice Returns the stake executor must attach to triggerSubscription
+    function getExecutorStakeRequired(uint256 id) external view returns (uint256);
 
+    function challengePeriod() external view returns (uint256);
     function accumulatedFees() external view returns (uint256);
+    function totalLocked() external view returns (uint256);
+    function totalClaimable() external view returns (uint256);
+    function claimableBalance(address account) external view returns (uint256);
 }

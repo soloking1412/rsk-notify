@@ -1,0 +1,385 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>rsk-notify — Live Dashboard</title>
+  <style>
+    :root {
+      --orange:  #FF7600;
+      --orange2: #FF9430;
+      --bg:      #0d0d12;
+      --card:    #13131c;
+      --card2:   #1a1a26;
+      --border:  #24243a;
+      --text:    #e2e8f0;
+      --muted:   #6b7280;
+      --green:   #22c55e;
+      --yellow:  #f59e0b;
+      --blue:    #3b82f6;
+      --red:     #ef4444;
+      --purple:  #8b5cf6;
+    }
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: 'Segoe UI', system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); min-height: 100vh; }
+
+    /* ── Header ── */
+    header {
+      background: var(--card);
+      border-bottom: 1px solid var(--border);
+      padding: 14px 32px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      position: sticky; top: 0; z-index: 10;
+    }
+    .brand { display: flex; align-items: center; gap: 12px; }
+    .brand-icon {
+      width: 38px; height: 38px;
+      background: linear-gradient(135deg, var(--orange), var(--orange2));
+      border-radius: 10px;
+      display: flex; align-items: center; justify-content: center;
+      font-weight: 900; color: #fff; font-size: 20px;
+      box-shadow: 0 0 16px rgba(255,118,0,0.4);
+    }
+    .brand-name { font-size: 18px; font-weight: 700; letter-spacing: -0.3px; }
+    .brand-sub  { font-size: 11px; color: var(--muted); margin-top: 1px; }
+    .header-right { display: flex; align-items: center; gap: 16px; }
+    .net-badge {
+      display: flex; align-items: center; gap: 7px;
+      background: rgba(255,118,0,.12);
+      border: 1px solid rgba(255,118,0,.3);
+      color: var(--orange);
+      padding: 5px 13px; border-radius: 20px;
+      font-size: 12px; font-weight: 600;
+    }
+    .live-dot { width: 7px; height: 7px; background: var(--green); border-radius: 50%; animation: blink 2s ease-in-out infinite; }
+    @keyframes blink { 0%,100%{opacity:1;} 50%{opacity:.3;} }
+    .block-pill { font-size: 12px; color: var(--muted); }
+    .block-pill span { color: var(--orange); font-weight: 600; font-family: monospace; }
+
+    /* ── Main ── */
+    main { max-width: 1400px; margin: 0 auto; padding: 28px 32px; }
+
+    /* ── Stats row ── */
+    .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; margin-bottom: 28px; }
+    .stat {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 20px 22px;
+      position: relative; overflow: hidden;
+    }
+    .stat::before {
+      content: "";
+      position: absolute; top: 0; left: 0; right: 0; height: 3px;
+      border-radius: 14px 14px 0 0;
+    }
+    .stat.s-orange::before { background: linear-gradient(90deg,var(--orange),var(--orange2)); }
+    .stat.s-green::before  { background: var(--green); }
+    .stat.s-yellow::before { background: var(--yellow); }
+    .stat.s-blue::before   { background: var(--blue); }
+    .stat-label { font-size: 11px; text-transform: uppercase; letter-spacing: .9px; color: var(--muted); margin-bottom: 10px; }
+    .stat-value { font-size: 36px; font-weight: 800; line-height: 1; }
+    .s-orange .stat-value { color: var(--orange); }
+    .s-green  .stat-value { color: var(--green); }
+    .s-yellow .stat-value { color: var(--yellow); }
+    .s-blue   .stat-value { color: var(--blue); }
+    .stat-hint { font-size: 12px; color: var(--muted); margin-top: 6px; }
+
+    /* ── Two-column layout ── */
+    .layout { display: grid; grid-template-columns: 1fr 360px; gap: 20px; align-items: start; }
+
+    /* ── Panel ── */
+    .panel { background: var(--card); border: 1px solid var(--border); border-radius: 14px; overflow: hidden; }
+    .panel-head {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 14px 20px; border-bottom: 1px solid var(--border);
+    }
+    .panel-title { font-size: 12px; text-transform: uppercase; letter-spacing: .8px; color: var(--muted); font-weight: 600; }
+    .panel-meta  { font-size: 11px; color: var(--muted); }
+
+    /* ── Table ── */
+    table { width: 100%; border-collapse: collapse; }
+    thead th {
+      font-size: 11px; text-transform: uppercase; letter-spacing: .7px;
+      color: var(--muted); font-weight: 500;
+      padding: 11px 18px; text-align: left;
+      border-bottom: 1px solid var(--border);
+      background: rgba(255,255,255,.02);
+    }
+    tbody td { padding: 14px 18px; border-bottom: 1px solid rgba(255,255,255,.04); font-size: 13px; vertical-align: middle; }
+    tbody tr:last-child td { border-bottom: none; }
+    tbody tr:hover td { background: rgba(255,255,255,.025); }
+    .col-id   { font-family: monospace; color: var(--muted); font-size: 12px; }
+    .col-name { font-weight: 600; }
+    .col-addr { font-family: monospace; font-size: 12px; color: var(--muted); cursor: help; }
+    .col-evt  { font-family: monospace; font-size: 12px; color: var(--purple); }
+    .col-rwrd { font-family: monospace; font-size: 12px; }
+
+    /* ── Status badges ── */
+    .badge {
+      display: inline-flex; align-items: center; gap: 5px;
+      padding: 3px 10px; border-radius: 20px;
+      font-size: 11px; font-weight: 600; white-space: nowrap;
+    }
+    .b-active    { background: rgba(34,197,94,.12);  color: var(--green);  border: 1px solid rgba(34,197,94,.25); }
+    .b-triggered { background: rgba(245,158,11,.12); color: var(--yellow); border: 1px solid rgba(245,158,11,.25); }
+    .b-settled   { background: rgba(59,130,246,.12); color: var(--blue);   border: 1px solid rgba(59,130,246,.25); }
+    .b-cancelled { background: rgba(239,68,68,.12);  color: var(--red);    border: 1px solid rgba(239,68,68,.25); }
+    .b-expired   { background: rgba(107,114,128,.12);color: var(--muted);  border: 1px solid rgba(107,114,128,.25); }
+    .b-unknown   { background: rgba(107,114,128,.12);color: var(--muted);  border: 1px solid rgba(107,114,128,.25); }
+    .badge-dot   { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+    .b-active .badge-dot { animation: blink 2s infinite; }
+    .b-triggered .badge-dot { animation: blink 1s infinite; }
+
+    /* ── Panel footer ── */
+    .panel-footer {
+      padding: 12px 18px; border-top: 1px solid var(--border);
+      display: flex; gap: 20px; font-size: 11px; color: var(--muted);
+      background: rgba(255,255,255,.015);
+    }
+    .panel-footer a { color: var(--orange); text-decoration: none; font-weight: 500; }
+    .panel-footer a:hover { text-decoration: underline; }
+
+    /* ── Activity feed ── */
+    .feed { height: 480px; overflow-y: auto; }
+    .feed::-webkit-scrollbar { width: 4px; }
+    .feed::-webkit-scrollbar-thumb { background: var(--border); border-radius: 2px; }
+    .feed-item {
+      display: flex; gap: 12px; align-items: flex-start;
+      padding: 12px 18px; border-bottom: 1px solid rgba(255,255,255,.04);
+      animation: fadeIn .4s ease;
+    }
+    @keyframes fadeIn { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
+    .feed-item:last-child { border-bottom: none; }
+    .feed-icon { width: 28px; height: 28px; border-radius: 8px; display: flex; align-items: center; justify-content: center; font-size: 14px; flex-shrink: 0; margin-top: 1px; }
+    .fi-detected  { background: rgba(255,118,0,.15); }
+    .fi-triggered { background: rgba(245,158,11,.15); }
+    .fi-settled   { background: rgba(59,130,246,.15); }
+    .fi-disputed  { background: rgba(239,68,68,.15); }
+    .fi-error     { background: rgba(239,68,68,.15); }
+    .fi-info      { background: rgba(107,114,128,.15); }
+    .feed-body { flex: 1; min-width: 0; }
+    .feed-msg  { font-size: 13px; line-height: 1.5; word-break: break-word; }
+    .feed-time { font-size: 10px; color: var(--muted); margin-top: 3px; }
+    .feed-tx   { font-size: 10px; font-family: monospace; color: var(--muted); margin-top: 2px; }
+    .feed-tx a { color: var(--orange); text-decoration: none; }
+    .empty-state { padding: 56px 20px; text-align: center; color: var(--muted); font-size: 13px; line-height: 1.8; }
+    .empty-state .big { font-size: 32px; display: block; margin-bottom: 10px; }
+
+    /* ── Countdown ── */
+    .countdown { font-size: 11px; color: var(--yellow); margin-top: 3px; font-family: monospace; }
+  </style>
+</head>
+<body>
+
+<header>
+  <div class="brand">
+    <div class="brand-icon">R</div>
+    <div>
+      <div class="brand-name">rsk-notify</div>
+      <div class="brand-sub">On-Chain Event Subscription Daemon</div>
+    </div>
+  </div>
+  <div class="header-right">
+    <div class="block-pill">Block <span id="cur-block">—</span></div>
+    <div class="net-badge"><span class="live-dot"></span> RSK Testnet</div>
+  </div>
+</header>
+
+<main>
+  <div class="stats">
+    <div class="stat s-orange">
+      <div class="stat-label">Total Subscriptions</div>
+      <div class="stat-value" id="st-total">—</div>
+      <div class="stat-hint" id="st-registry">Loading…</div>
+    </div>
+    <div class="stat s-green">
+      <div class="stat-label">Active</div>
+      <div class="stat-value" id="st-active">—</div>
+      <div class="stat-hint">Monitoring events</div>
+    </div>
+    <div class="stat s-yellow">
+      <div class="stat-label">Triggered</div>
+      <div class="stat-value" id="st-triggered">—</div>
+      <div class="stat-hint">In challenge period</div>
+    </div>
+    <div class="stat s-blue">
+      <div class="stat-label">Settled</div>
+      <div class="stat-value" id="st-settled">—</div>
+      <div class="stat-hint">Executors rewarded</div>
+    </div>
+  </div>
+
+  <div class="layout">
+    <!-- Subscriptions table -->
+    <div class="panel">
+      <div class="panel-head">
+        <span class="panel-title">Subscriptions</span>
+        <span class="panel-meta" id="last-upd">—</span>
+      </div>
+      <table>
+        <thead>
+          <tr>
+            <th>#</th>
+            <th>Label</th>
+            <th>Target Contract</th>
+            <th>Event</th>
+            <th>Reward</th>
+            <th>Status</th>
+          </tr>
+        </thead>
+        <tbody id="subs-body">
+          <tr><td colspan="6" class="empty-state">Loading subscriptions…</td></tr>
+        </tbody>
+      </table>
+      <div class="panel-footer" id="panel-footer">
+        <span>Registry: <a id="reg-link" href="#" target="_blank">—</a></span>
+        <span>Chain ID: <span id="chain-id">—</span></span>
+        <span>Challenge period: <span id="cp">—</span></span>
+        <span>Pending settlements: <span id="pending-cnt">—</span></span>
+      </div>
+    </div>
+
+    <!-- Activity feed -->
+    <div class="panel">
+      <div class="panel-head">
+        <span class="panel-title">Activity Feed</span>
+        <span class="panel-meta" id="feed-count">0 events</span>
+      </div>
+      <div class="feed" id="feed">
+        <div class="empty-state">
+          <span class="big">👁</span>
+          Watching for on-chain events…<br>
+          Activity will appear here when subscribed events are detected.
+        </div>
+      </div>
+    </div>
+  </div>
+</main>
+
+<script>
+const STATUS = { 0:"Active", 1:"Triggered", 2:"Settled", 3:"Disputed", 4:"Cancelled", 5:"Expired" };
+const BADGE  = { 0:"b-active", 1:"b-triggered", 2:"b-settled", 3:"b-cancelled", 4:"b-cancelled", 5:"b-expired" };
+const ICON   = { detected:"⚡", triggered:"🔔", settled:"✅", disputed:"🚨", error:"❌", info:"ℹ️" };
+const ICONCLS= { detected:"fi-detected", triggered:"fi-triggered", settled:"fi-settled", disputed:"fi-disputed", error:"fi-error", info:"fi-info" };
+
+const EXPLORER = "https://rootstock-testnet.blockscout.com";
+
+function short(addr) { return addr ? addr.slice(0,6)+"…"+addr.slice(-4) : "—"; }
+function shortTx(tx) { return tx ? tx.slice(0,10)+"…" : ""; }
+function fmtEther(wei) {
+  if (!wei || wei === "0") return "—";
+  return (Number(BigInt(wei)) / 1e18).toFixed(6) + " RBTC";
+}
+function fmtTime(iso) { return new Date(iso).toLocaleTimeString(); }
+function fmtCountdown(settleableAt) {
+  const secs = settleableAt - Math.floor(Date.now()/1000);
+  if (secs <= 0) return "settleable now";
+  const h = Math.floor(secs/3600), m = Math.floor((secs%3600)/60), s = secs%60;
+  return h > 0 ? `${h}h ${m}m until settleable` : m > 0 ? `${m}m ${s}s until settleable` : `${s}s until settleable`;
+}
+
+async function apiFetch(path) {
+  const r = await fetch(path);
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  return r.json();
+}
+
+function renderSubs(subs, status) {
+  const tbody = document.getElementById("subs-body");
+  if (!subs || subs.length === 0) {
+    tbody.innerHTML = `<tr><td colspan="6" class="empty-state">No subscriptions loaded.</td></tr>`;
+    return;
+  }
+
+  let active=0, triggered=0, settled=0;
+  const rows = subs.map(s => {
+    const st = s.onChainStatus;
+    if (st === 0) active++;
+    if (st === 1) triggered++;
+    if (st === 2) settled++;
+    const badgeCls = BADGE[st] ?? "b-unknown";
+    const statusLabel = STATUS[st] ?? "Unknown";
+    const evtName = s.eventSignature ? s.eventSignature.split("(")[0] : "—";
+    const countdown = (st === 1 && s.settleableAt)
+      ? `<div class="countdown">${fmtCountdown(s.settleableAt)}</div>` : "";
+    const targetLink = s.targetContract
+      ? `<a href="${EXPLORER}/address/${s.targetContract}" target="_blank" class="col-addr" title="${s.targetContract}">${short(s.targetContract)}</a>`
+      : "—";
+    return `<tr>
+      <td class="col-id">${s.subscriptionId ?? "—"}</td>
+      <td class="col-name">${s.id}</td>
+      <td>${targetLink}</td>
+      <td class="col-evt" title="${s.eventSignature}">${evtName}(…)</td>
+      <td class="col-rwrd">${fmtEther(s.reward)}</td>
+      <td><span class="badge ${badgeCls}"><span class="badge-dot"></span>${statusLabel}</span>${countdown}</td>
+    </tr>`;
+  }).join("");
+  tbody.innerHTML = rows;
+
+  document.getElementById("st-total").textContent = subs.length;
+  document.getElementById("st-active").textContent = active;
+  document.getElementById("st-triggered").textContent = triggered;
+  document.getElementById("st-settled").textContent = settled;
+
+  if (status) {
+    document.getElementById("cur-block").textContent = status.currentBlock?.toLocaleString() ?? "—";
+    const reg = status.registryAddress ?? "";
+    document.getElementById("st-registry").textContent = reg ? short(reg) : "—";
+    const link = document.getElementById("reg-link");
+    link.textContent = reg ? short(reg) : "—";
+    link.href = `${EXPLORER}/address/${reg}#code`;
+    document.getElementById("chain-id").textContent = status.chainId ?? "—";
+    document.getElementById("cp").textContent = status.challengePeriod ? `${status.challengePeriod}s` : "—";
+    document.getElementById("pending-cnt").textContent = status.pendingSettlements ?? "0";
+  }
+}
+
+function renderFeed(entries) {
+  const feed = document.getElementById("feed");
+  document.getElementById("feed-count").textContent = `${entries.length} event${entries.length!==1?"s":""}`;
+  if (!entries || entries.length === 0) {
+    feed.innerHTML = `<div class="empty-state"><span class="big">👁</span>Watching for on-chain events…<br>Activity will appear here when subscribed events are detected.</div>`;
+    return;
+  }
+  feed.innerHTML = entries.map(e => {
+    const icon = ICON[e.type] ?? "•";
+    const cls  = ICONCLS[e.type] ?? "fi-info";
+    const txLine = e.txHash
+      ? `<div class="feed-tx"><a href="${EXPLORER}/tx/${e.txHash}" target="_blank">${shortTx(e.txHash)}</a> · block ${e.blockNumber ?? "—"}</div>` : "";
+    return `<div class="feed-item">
+      <div class="feed-icon ${cls}">${icon}</div>
+      <div class="feed-body">
+        <div class="feed-msg">${e.message}</div>
+        ${txLine}
+        <div class="feed-time">${fmtTime(e.timestamp)}</div>
+      </div>
+    </div>`;
+  }).join("");
+}
+
+let prevActivityCount = 0;
+
+async function refresh() {
+  try {
+    const [status, subs, activity] = await Promise.all([
+      apiFetch("/api/status"),
+      apiFetch("/api/subscriptions"),
+      apiFetch("/api/activity"),
+    ]);
+    renderSubs(subs, status);
+    renderFeed(activity);
+    prevActivityCount = activity.length;
+    document.getElementById("last-upd").textContent = `Updated ${new Date().toLocaleTimeString()}`;
+  } catch (e) {
+    console.warn("Refresh error:", e);
+  }
+}
+
+refresh();
+setInterval(refresh, 5000);
+</script>
+</body>
+</html>

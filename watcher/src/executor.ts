@@ -1,5 +1,6 @@
 import { ethers } from "ethers";
 import { WatcherConfig, SubscriptionConfig, LogResult, PendingSettlement } from "./types";
+import { activityStore } from "./event-store";
 
 // Import ABI from compiled artifacts
 // eslint-disable-next-line @typescript-eslint/no-var-requires
@@ -38,18 +39,13 @@ export class Executor {
 
     const id = sub.subscriptionId;
 
-    // Build opaque triggerProof: ABI-encoded (txHash, blockNumber)
-    // This is stored in the SubscriptionTriggered event for off-chain dispute resolution
     const triggerProof = ethers.AbiCoder.defaultAbiCoder().encode(
       ["bytes32", "uint256"],
       [log.transactionHash, log.blockNumber]
     );
 
     try {
-      console.log(
-        `[Executor] Triggering subscription ${id} ` +
-        `(event in tx ${log.transactionHash})`
-      );
+      console.log(`[Executor] Triggering subscription ${id} (tx ${log.transactionHash})`);
 
       const tx = await this.registry.triggerSubscription(id, triggerProof, {
         gasPrice: Executor.GAS_PRICE,
@@ -74,8 +70,23 @@ export class Executor {
           settleableAt,
           txHash: tx.hash as string,
         });
+
+        activityStore.add({
+          type: "triggered",
+          subscriptionId: id,
+          subscriptionLabel: sub.id,
+          txHash: tx.hash as string,
+          blockNumber: receipt.blockNumber,
+          message: `🔔 Subscription <strong>${sub.id}</strong> triggered — challenge period started (${this.config.challengePeriodSeconds}s)`,
+        });
       } else {
         console.error(`[Executor] Trigger tx failed: ${tx.hash}`);
+        activityStore.add({
+          type: "error",
+          subscriptionId: id,
+          subscriptionLabel: sub.id,
+          message: `Trigger tx failed for subscription ${id}`,
+        });
       }
     } catch (err) {
       const errMsg = String(err);
@@ -87,6 +98,12 @@ export class Executor {
         console.log(`[Executor] Subscription ${id} has expired — skipping`);
       } else {
         console.error(`[Executor] Error triggering subscription ${id}:`, errMsg);
+        activityStore.add({
+          type: "error",
+          subscriptionId: id,
+          subscriptionLabel: sub.id,
+          message: `Error triggering subscription ${id}: ${errMsg.slice(0, 80)}`,
+        });
       }
     }
   }
@@ -114,6 +131,13 @@ export class Executor {
 
         if (receipt && receipt.status === 1) {
           console.log(`[Executor] Subscription ${id} settled`);
+          activityStore.add({
+            type: "settled",
+            subscriptionId: id,
+            txHash: tx.hash as string,
+            blockNumber: receipt.blockNumber,
+            message: `✅ Subscription <strong>${id}</strong> settled — executor reward paid`,
+          });
           this.pendingSettlements.delete(id);
         } else {
           console.error(`[Executor] Settle tx failed: ${tx.hash}`);
@@ -121,15 +145,24 @@ export class Executor {
       } catch (err) {
         const errMsg = String(err);
         if (errMsg.includes("WrongStatus")) {
-          // Subscription was disputed or cancelled while we were waiting
           console.log(
             `[Executor] Subscription ${id} is no longer in Triggered state (disputed/cancelled) — removing from pending`
           );
+          activityStore.add({
+            type: "disputed",
+            subscriptionId: id,
+            message: `🚨 Subscription ${id} disputed or cancelled — removed from settlement queue`,
+          });
           this.pendingSettlements.delete(id);
         } else if (errMsg.includes("ChallengePeriodNotElapsed")) {
           console.log(`[Executor] Subscription ${id}: challenge period not elapsed yet`);
         } else {
           console.error(`[Executor] Error settling subscription ${id}:`, errMsg);
+          activityStore.add({
+            type: "error",
+            subscriptionId: id,
+            message: `Error settling subscription ${id}: ${errMsg.slice(0, 80)}`,
+          });
         }
       }
     }

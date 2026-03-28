@@ -1,7 +1,11 @@
 import { loadConfig } from "./config";
 import { EventWatcher } from "./watcher";
 import { Executor } from "./executor";
+import { Dashboard } from "./dashboard";
+import { activityStore } from "./event-store";
 import { SubscriptionConfig, LogResult } from "./types";
+
+const DASHBOARD_PORT = parseInt(process.env.DASHBOARD_PORT ?? "3000", 10);
 
 async function main(): Promise<void> {
   console.log("=== rsk-notify watcher daemon ===");
@@ -13,7 +17,6 @@ async function main(): Promise<void> {
   console.log(`Challenge period:  ${config.challengePeriodSeconds}s`);
   console.log(`Polling interval:  ${config.pollingIntervalMs}ms`);
 
-  // Forward-declare executor so the watcher callback can reference it
   let executor: Executor;
 
   const watcher = new EventWatcher(
@@ -26,7 +29,19 @@ async function main(): Promise<void> {
   executor = new Executor(config, watcher.getProvider());
   console.log(`Executor address:  ${executor.getAddress()}`);
 
+  const dashboard = new Dashboard(
+    config,
+    watcher.getProvider(),
+    () => executor.getPendingSettlements()
+  );
+  dashboard.start(DASHBOARD_PORT);
+
   await watcher.initialize();
+
+  activityStore.add({
+    type: "info",
+    message: `Daemon started — watching ${config.subscriptions.length} subscription(s) on chain ${config.chainId}`,
+  });
 
   let running = true;
   let pollCount = 0;
@@ -34,11 +49,13 @@ async function main(): Promise<void> {
   const shutdown = (): void => {
     console.log("\n[rsk-notify] Shutdown signal received. Stopping...");
     running = false;
+    dashboard.stop();
   };
   process.on("SIGINT", shutdown);
   process.on("SIGTERM", shutdown);
 
-  console.log("\n[rsk-notify] Polling for on-chain events...\n");
+  console.log(`\n[rsk-notify] Dashboard → http://localhost:${DASHBOARD_PORT}`);
+  console.log("[rsk-notify] Polling for on-chain events...\n");
 
   while (running) {
     try {
@@ -55,7 +72,6 @@ async function main(): Promise<void> {
       }
     } catch (err) {
       console.error("[rsk-notify] Poll error:", err instanceof Error ? err.message : err);
-      // Log and continue — a single RPC failure should not crash the daemon
     }
 
     await sleep(config.pollingIntervalMs);

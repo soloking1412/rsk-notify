@@ -1,5 +1,6 @@
 import { ethers } from "ethers";
 import { WatcherConfig, SubscriptionConfig, LogResult } from "./types";
+import { activityStore } from "./event-store";
 
 export class EventWatcher {
   private config: WatcherConfig;
@@ -20,9 +21,7 @@ export class EventWatcher {
     this.onEventFound = onEventFound;
   }
 
-  // Use staticNetwork to skip the eth_chainId auto-detection call on startup.
-  // This avoids a timeout failure before any real work begins.
-  // Also applies a custom request timeout via FetchRequest.
+  // staticNetwork skips eth_chainId auto-detection; FetchRequest sets the timeout.
   private static buildProvider(
     rpcUrl: string,
     chainId: number,
@@ -47,9 +46,7 @@ export class EventWatcher {
   async poll(): Promise<void> {
     const currentBlock = await this.provider.getBlockNumber();
 
-    if (currentBlock <= this.lastProcessedBlock) {
-      return; // No new blocks
-    }
+    if (currentBlock <= this.lastProcessedBlock) return;
 
     for (const sub of this.config.subscriptions) {
       await this.processSubscription(sub, this.lastProcessedBlock + 1, currentBlock);
@@ -81,6 +78,14 @@ export class EventWatcher {
             `[Watcher] Event match for "${sub.id}" — ` +
             `tx ${log.transactionHash} (block ${log.blockNumber})`
           );
+          activityStore.add({
+            type: "detected",
+            subscriptionId: sub.subscriptionId,
+            subscriptionLabel: sub.id,
+            txHash: log.transactionHash,
+            blockNumber: log.blockNumber,
+            message: `⚡ Event detected for <strong>${sub.id}</strong> — ${sub.eventSignature.split("(")[0]}(…)`,
+          });
           const logResult: LogResult = {
             blockNumber: log.blockNumber,
             transactionHash: log.transactionHash,
@@ -91,11 +96,13 @@ export class EventWatcher {
           await this.onEventFound(sub, logResult);
         }
       } catch (err) {
-        console.error(
-          `[Watcher] getLogs error for "${sub.id}" blocks ${start}-${end}:`,
-          err instanceof Error ? err.message : err
-        );
-        // Continue to next page — don't crash the entire watcher on a single RPC error
+        const msg = err instanceof Error ? err.message : String(err);
+        console.error(`[Watcher] getLogs error for "${sub.id}" blocks ${start}-${end}: ${msg}`);
+        activityStore.add({
+          type: "error",
+          subscriptionLabel: sub.id,
+          message: `RPC error polling "${sub.id}": ${msg.slice(0, 80)}`,
+        });
       }
 
       start = end + 1;

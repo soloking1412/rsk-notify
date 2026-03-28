@@ -3,21 +3,20 @@ pragma solidity ^0.8.20;
 
 import "../EventSubscriptionRegistry.sol";
 
-/// @dev Test helper: attempts to re-enter the registry on ETH receive
+/// @dev Reentrancy test helper. Re-enters registry.withdraw() from receive()
+///      to attempt a double-spend. ReentrancyGuard + CEI should block it.
 contract MaliciousReceiver {
     EventSubscriptionRegistry public registry;
     uint256 public targetId;
     bool public attacking;
 
     constructor(address registryAddress) {
-        registry = EventSubscriptionRegistry(registryAddress);
+        registry = EventSubscriptionRegistry(payable(registryAddress));
     }
 
     receive() external payable {
         if (attacking && targetId != 0) {
-            // Try to re-enter — should revert due to ReentrancyGuard
-            try registry.settleSubscription(targetId) {} catch {}
-            try registry.cancelSubscription(targetId) {} catch {}
+            try registry.withdraw() {} catch {}
         }
     }
 
@@ -25,25 +24,28 @@ contract MaliciousReceiver {
         address targetContract,
         bytes32 eventSignatureHash,
         bytes32 conditionHash,
-        uint256 expiry
+        uint256 expiry,
+        address allowedExecutor
     ) external payable {
         registry.createSubscription{value: msg.value}(
             targetContract,
             eventSignatureHash,
             conditionHash,
-            expiry
+            expiry,
+            allowedExecutor
         );
     }
 
-    function trigger(uint256 id, bytes calldata proof) external {
+    function trigger(uint256 id, bytes calldata proof) external payable {
         targetId = id;
-        registry.triggerSubscription(id, proof);
+        registry.triggerSubscription{value: msg.value}(id, proof);
     }
 
     function settle(uint256 id) external {
         attacking = true;
         targetId = id;
         registry.settleSubscription(id);
+        registry.withdraw();
         attacking = false;
     }
 
@@ -51,6 +53,7 @@ contract MaliciousReceiver {
         attacking = true;
         targetId = id;
         registry.cancelSubscription(id);
+        registry.withdraw();
         attacking = false;
     }
 }
