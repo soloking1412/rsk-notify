@@ -1,8 +1,8 @@
 # rsk-notify
 
-**On-chain event subscription and automation primitive for Rootstock (RSK).**
+On-chain event subscription primitive for Rootstock (RSK). Developers register event conditions on-chain and attach RBTC rewards. Executors stake to claim event detection and earn rewards after a challenge period — no centralized oracle required.
 
-rsk-notify lets developers register event-based conditions on-chain and attach RBTC reward incentives. When matching contract events occur, third-party executors trigger the subscriptions and earn rewards after a challenge period.
+**Deployed:** [`0xBFd4ebe32329d76C08f4B3fc40f755052eC84873`](https://rootstock-testnet.blockscout.com/address/0xBFd4ebe32329d76C08f4B3fc40f755052eC84873#code) on RSK Testnet (chain 31)
 
 ## Architecture
 
@@ -79,23 +79,7 @@ cp config/subscriptions.example.yaml config/subscriptions.yaml
 npm run watcher
 ```
 
-### Docker Compose (Local Development)
-
-```bash
-# Terminal 1: start local node
-docker compose up hardhat-node
-
-# Terminal 2: deploy contracts
-docker compose run --rm deploy
-
-# Copy deployed address from deployments/localhost.json into .env
-# Then start the watcher:
-docker compose up watcher
-```
-
 ## Creating a Subscription
-
-You can create a subscription programmatically:
 
 ```typescript
 import { ethers } from "ethers";
@@ -103,10 +87,11 @@ import { ethers } from "ethers";
 const registry = new ethers.Contract(REGISTRY_ADDRESS, abi, signer);
 
 const tx = await registry.createSubscription(
-  "0x542FDA317318eBf1d3DEAf76E0B632741A7e677d", // target contract (WRBTC)
+  "0x542FDA317318eBf1d3DEAf76E0B632741A7e677d", // target contract (must be deployed)
   ethers.keccak256(ethers.toUtf8Bytes("Transfer(address,address,uint256)")),
   ethers.keccak256(ethers.toUtf8Bytes("to=0xMyAddress")), // off-chain condition hash
-  Math.floor(Date.now() / 1000) + 86400,                 // expires in 24 hours
+  Math.floor(Date.now() / 1000) + 86400,                 // expiry timestamp
+  ethers.ZeroAddress,                                     // allowedExecutor (0x0 = open)
   { value: ethers.parseEther("0.01") }                   // RBTC reward
 );
 
@@ -116,29 +101,33 @@ const receipt = await tx.wait();
 
 ## Contract Reference
 
-### `createSubscription(targetContract, eventSignatureHash, conditionHash, expiry) payable → id`
+### `createSubscription(targetContract, eventSignatureHash, conditionHash, expiry, allowedExecutor) payable → id`
 
-Creates a new subscription. Locks RBTC as executor reward (1% protocol fee deducted at creation).
+Creates a new subscription. Locks RBTC as executor reward (1% protocol fee deducted). `allowedExecutor = address(0)` is permissionless.
 
-### `triggerSubscription(id, triggerProof)`
+### `triggerSubscription(id, triggerProof) payable`
 
-Executor reports that the event has occurred. `triggerProof` is ABI-encoded `(txHash, blockNumber)` for off-chain verification.
+Executor reports the event occurred. Requires `msg.value >= getExecutorStakeRequired(id)` (5% of reward). `triggerProof` is ABI-encoded `(txHash, blockNumber)`.
 
 ### `settleSubscription(id)`
 
-Executor collects reward after the challenge period elapses.
+Callable by anyone after challenge period. Credits `reward + stake` to `claimableBalance[executor]`.
 
 ### `disputeTrigger(id)`
 
-Subscriber disputes a trigger within the challenge period. Gets full refund.
+Subscriber disputes within the challenge period. Slashes executor stake — credits `reward + stake` to `claimableBalance[subscriber]`.
 
 ### `cancelSubscription(id)`
 
-Subscriber cancels an active subscription. Gets full refund.
+Subscriber cancels an active subscription. Credits refund to `claimableBalance[subscriber]`.
 
 ### `expireSubscription(id)`
 
-Anyone can call after the subscription's expiry. Refunds subscriber.
+Anyone can call after expiry. Credits refund to `claimableBalance[subscriber]`.
+
+### `withdraw()`
+
+Pulls claimable RBTC to `msg.sender`. All refunds and rewards require an explicit `withdraw()` call.
 
 ## Security
 

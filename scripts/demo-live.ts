@@ -23,7 +23,7 @@ const DEMO_EXPIRY_SECS = 7 * 24 * 3600;          // 7 days from now
 
 // A demo target contract — the rsk-notify registry itself (any non-zero address works)
 // In production, this would be the contract whose events you want to watch.
-const DUMMY_TARGET = "0x6d88346Ca1a6BA3294462ab345AB1f54A01cD4ad";
+const DUMMY_TARGET = "0xBFd4ebe32329d76C08f4B3fc40f755052eC84873";
 
 const SEPARATOR = "─".repeat(60);
 
@@ -74,6 +74,7 @@ async function main() {
     eventSigHash,
     conditionHash,
     expiry,
+    ethers.ZeroAddress,
     { value: DEMO_REWARD, gasPrice: 65_000_000, gasLimit: 300_000 }
   );
 
@@ -107,10 +108,12 @@ async function main() {
     [createTx.hash, createReceipt!.blockNumber]
   );
 
+  const stakeRequired = await registry.getExecutorStakeRequired(subId);
+
   const triggerTx = await registry.connect(deployer).triggerSubscription(
     subId,
     triggerProof,
-    { gasPrice: 65_000_000, gasLimit: 200_000 }
+    { value: stakeRequired, gasPrice: 65_000_000, gasLimit: 200_000 }
   );
 
   process.stdout.write("  Waiting for confirmation…");
